@@ -22,6 +22,7 @@ from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.types import Command
 from lfx.components.models_and_agents.agent_helpers.job_checkpoint_saver import (
     JobCheckpointSaver,
+    agent_state_kind,
 )
 
 
@@ -52,6 +53,9 @@ class ScriptedModel(BaseChatModel):
             )
         )
         return ChatResult(generations=[ChatGeneration(message=msg)])
+
+
+KIND = agent_state_kind("job-1", "Agent")
 
 
 def _store(latency=0):
@@ -97,14 +101,14 @@ async def test_durable_saver_round_trip_pauses_persists_and_resumes(latency) -> 
     config = {"configurable": {"thread_id": "job-1"}}
 
     # Run 1: pauses at the gated tool; the paused thread is persisted to the blob store.
-    saver = JobCheckpointSaver("job-1", save_blob, load_blob)
+    saver = JobCheckpointSaver("job-1", save_blob, load_blob, kind=KIND)
     async for _ in _agent(saver).astream_events({"messages": [("user", "send 200")]}, version="v2", config=config):
         pass
 
-    assert ("job-1", "agent") in blobs, "paused thread was not persisted"
+    assert ("job-1", KIND) in blobs, "paused thread was not persisted"
 
     # Rebuild a FRESH saver from the stored blob alone (simulates a restart).
-    saver2 = JobCheckpointSaver("job-1", save_blob, load_blob)
+    saver2 = JobCheckpointSaver("job-1", save_blob, load_blob, kind=KIND)
     restored = await saver2.aget_tuple(config)
     assert restored is not None
     assert any(channel == "__interrupt__" for _task, channel, _value in restored.pending_writes)
@@ -126,7 +130,7 @@ async def test_durable_saver_round_trip_pauses_persists_and_resumes(latency) -> 
 @pytest.mark.asyncio
 async def test_durable_saver_async_only() -> None:
     _blobs, save_blob, load_blob = _store()
-    saver = JobCheckpointSaver("job-1", save_blob, load_blob)
+    saver = JobCheckpointSaver("job-1", save_blob, load_blob, kind=KIND)
     with pytest.raises(NotImplementedError):
         saver.get_tuple({"configurable": {"thread_id": "job-1"}})
 
@@ -134,7 +138,7 @@ async def test_durable_saver_async_only() -> None:
 @pytest.mark.asyncio
 async def test_task_writes_keep_their_checkpoint_when_they_arrive_before_the_snapshot():
     _, save_blob, load_blob = _store()
-    saver = JobCheckpointSaver("job-1", save_blob, load_blob)
+    saver = JobCheckpointSaver("job-1", save_blob, load_blob, kind=KIND)
     config = {"configurable": {"thread_id": "job-1"}}
     first = empty_checkpoint()
     second = empty_checkpoint()
@@ -146,7 +150,7 @@ async def test_task_writes_keep_their_checkpoint_when_they_arrive_before_the_sna
     restored = await saver.aget_tuple(config)
     assert restored.pending_writes == []
     # The pending write is durable too; a fresh saver must attach it to 002.
-    saver = JobCheckpointSaver("job-1", save_blob, load_blob)
+    saver = JobCheckpointSaver("job-1", save_blob, load_blob, kind=KIND)
     await saver.aput(config, second, {}, {})
     restored = await saver.aget_tuple(config)
     assert restored.pending_writes == [("tool-task", "__interrupt__", "review this call")]
